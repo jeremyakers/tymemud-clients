@@ -9,7 +9,7 @@
 - After changing anything in `mudlet/`, run `php mudlet/build.php` to check that the package still builds.
 - Never add passwords, private addresses, or details of the game's private source.
 
-## Review guidelines
+## Code Review Rules
 
 Report problems a player could really run into in Mudlet, Mudlet's web client, BeipMU or MUSHclient 4.90 and later.
 

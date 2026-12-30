@@ -11,7 +11,7 @@
    save_state="y"
    date_written="2026-12-30 10:00:00"
    requires="4.90"
-   version="1.1"
+   version="1.2"
    >
 <description trim="y">
 <![CDATA[
@@ -41,7 +41,8 @@ local KEEP = 500                          -- lines
 local win = GetPluginID ()
 local lines, tabs, current, back = {}, {"all", "tell"}, "all", 0 -- back: rows scrolled up
 local titles = {all = "All", tell = "Tells"}
-local vitals, shown, line_height, dragging
+local vitals, shown, narrow, line_height, dragging -- narrow: put away until the window is wider
+local margin, laid = 0 -- the space taken from the text, and the window size it was worked out for
 
 local function rgb (r, g, b) return r + g * 256 + b * 65536 end
 local colours = {tell = rgb (215, 125, 215), newbie = rgb (90, 200, 90), guild = rgb (200, 170, 80), ooc = rgb (110, 170, 230)}
@@ -141,26 +142,40 @@ end
 
 -- MUSHclient wraps the game's text at a fixed column, which could now be behind the panel. Whatever is in use when the
 -- world file is saved comes back next time, so both columns are kept: "wrap" is the player's own, "fitted" is ours.
-local function restore_text ()
-  local own = tonumber (GetVariable ("wrap"))
-  if own and GetOption ("wrap_column") == tonumber (GetVariable ("fitted")) then SetOption ("wrap_column", own) end
+local function own_wrap ()
+  local wrap, own = GetOption ("wrap_column"), tonumber (GetVariable ("wrap"))
+  return own and wrap == tonumber (GetVariable ("fitted")) and own or wrap
 end
+
+-- Changing the wrap or the text area makes MUSHclient report a new window size, which brings us back to layout: only
+-- change what is different, or the two never stop.
+local function set_wrap (wrap)
+  if GetOption ("wrap_column") ~= wrap then SetOption ("wrap_column", wrap) end
+end
+
+local function set_margin (side)
+  if margin == side then return end
+  margin = side
+  TextRectangle (0, 0, -side, 0, 0, 0, 0, 0, 0)
+end
+
+local function restore_text () set_wrap (own_wrap ()) end
 
 local function fit_text (side)
   if GetOption ("auto_wrap_window_width") == 1 then return end -- it does this by itself
-  restore_text ()
-  local own = GetOption ("wrap_column")
+  local own = own_wrap ()
   local columns = math.floor ((GetInfo (281) - side - 2 * GetOption ("pixel_offset")) / GetInfo (213))
   local fitted = math.max (20, math.min (own, columns))
   SetVariable ("wrap", own)
   SetVariable ("fitted", fitted)
-  SetOption ("wrap_column", fitted)
+  set_wrap (fitted)
 end
 
 local function layout ()
   if not shown then return end
   local side, height = width (), GetInfo (280)
   if height < 1 then return end -- the window is minimized
+  laid = GetInfo (281) .. "x" .. height
   WindowCreate (win, GetInfo (281) - side, 0, side, height, 6, dragging and 2 + 16 or 2, PANEL) -- 16: keep hotspots
   WindowFont (win, "text", "Consolas", 10)
   WindowFont (win, "tab", "Segoe UI", 9)
@@ -172,7 +187,7 @@ local function layout ()
     WindowAddHotspot (win, "edge", 0, 0, GRIP, height, "", "", "start_drag", "", "end_drag", "Drag to change the width", 8, 0)
     WindowDragHandler (win, "edge", "drag_edge", "end_drag", 0)
   end
-  TextRectangle (0, 0, -side, 0, 0, 0, 0, 0, 0)
+  set_margin (side)
   fit_text (side)
   draw_tabs ()
   draw ()
@@ -183,13 +198,15 @@ local function hide ()
   if not shown then return end
   shown = false
   WindowShow (win, false)
-  TextRectangle (0, 0, 0, 0, 0, 0, 0, 0, 0)
+  set_margin (0)
   restore_text ()
 end
 
--- Once the character is playing, unless it was switched off.
+-- Once the character is playing, unless it was switched off or would leave too little room for the game.
 local function show ()
   if shown or not vitals or GetVariable ("hidden") == "yes" then return end
+  narrow = GetInfo (281) < 400
+  if narrow then return end
   shown = true
   layout ()
 end
@@ -228,20 +245,26 @@ function gui_command (name, line, wildcards)
   elseif choice == "on" then
     SetVariable ("hidden", "no")
     show ()
-    ColourNote ("cyan", "", vitals and "Display on. Type gui off to hide it." or "The display will open when you are playing.")
+    ColourNote ("cyan", "", not vitals and "The display will open when you are playing."
+      or shown and "Display on. Type gui off to hide it." or "Display on, but this window is too small for it.")
   else
     ColourNote ("cyan", "", "Type gui on or gui off.")
   end
 end
 
+-- A message without something we draw is skipped: kept, it would fail again at every redraw.
 local handlers = {
   ["char.vitals"] = function (v)
+    for _, name in ipairs {"hp", "maxhp", "mv", "maxmv", "tnl", "xp", "maxxp"} do
+      if type (v [name]) ~= "number" then return end
+    end
     vitals = v
     show ()
     draw ()
   end,
   ["comm.channel.text"] = function (message)
     local channel = message.channel
+    if type (channel) ~= "string" or type (message.text) ~= "string" then return end
     local key = channel:lower ():gsub ("%W", "")
     if not titles [key] then
       titles [key] = #channel < 4 and channel:upper () or channel:sub (1, 1):upper () .. channel:sub (2)
@@ -281,7 +304,18 @@ function OnPluginInstall ()
   ask_for_gmcp ()
 end
 
-function OnPluginWorldOutputResized () layout () end
+function OnPluginWorldOutputResized ()
+  if GetInfo (280) < 1 then return end -- the window is minimized
+  if shown and GetInfo (281) < 400 then
+    narrow = true
+    hide ()
+  elseif narrow then
+    show ()
+  elseif laid ~= GetInfo (281) .. "x" .. GetInfo (280) then
+    layout ()
+  end
+end
+
 function OnPluginDisconnect () vitals = nil; draw () end
 OnPluginClose = hide
 OnPluginDisable = hide
