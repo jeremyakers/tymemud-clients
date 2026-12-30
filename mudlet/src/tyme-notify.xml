@@ -1,0 +1,485 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE MudletPackage>
+<MudletPackage version="1.001">
+  <ScriptPackage>
+    <Script isActive="yes" isFolder="no">
+      <name>Tyme notifications</name>
+      <packageName>tyme-notify</packageName>
+      <script>-- The game sends Tyme.Notify {kind, title, body[, channel]} for the kinds chosen with the in-game notify command.
+tymeNotify = tymeNotify or {}
+if tymeNotify.handler then killAnonymousEventHandler(tymeNotify.handler) end
+if tymeNotify.uninstall then killAnonymousEventHandler(tymeNotify.uninstall) end
+-- Uninstalling the package removes its handlers too, so it stops showing notifications at once.
+tymeNotify.uninstall = registerAnonymousEventHandler("sysUninstallPackage", function(_, name)
+  if name ~= "tyme-notify" then return end
+  if tymeNotify.handler then killAnonymousEventHandler(tymeNotify.handler) end
+  killAnonymousEventHandler(tymeNotify.uninstall)
+  tymeNotify.handler, tymeNotify.uninstall = nil, nil
+end)
+tymeNotify.handler = registerAnonymousEventHandler("gmcp.Tyme.Notify", function()
+  local n = gmcp.Tyme and gmcp.Tyme.Notify
+  if type(n) ~= "table" then return end
+  showNotification(tostring(n.title or "A Moment in Tyme"), tostring(n.body or ""))
+end)
+-- Shown once when the package loads: notifications stay silent until the client's own switch is on.
+cecho("\n&lt;cyan&gt;Tyme notifications installed. In the web client,\nturn them on with the bar at the top or in Settings &gt; General; elsewhere,\nenable your client's desktop notifications. Use OPTION NOTIFY to choose kinds.&lt;reset&gt;\n")</script>
+      <eventHandlerList />
+    </Script>
+    <Script isActive="yes" isFolder="no">
+      <name>Tyme map</name>
+      <packageName>tyme-notify</packageName>
+      <script>-- Draws Mudlet's own map as you explore. The game sends gmcp.Room.Info {id, name, exits[, dir], ...}
+-- for each room you can see; this hands it to Mudlet's standard mapping script (generic_mapper), which keeps the map.
+-- id is the same every time you visit a room; dir is the way you came from the room sent before it.
+tymeMap = tymeMap or {}
+-- That script otherwise reads rooms off the screen, which would count each room twice and guess in the dark.
+local screenTriggers = {"English Exits Trigger", "English Vision Fail Trigger"}
+
+local function quietly(run, ...)
+  local echo = map.echo
+  map.echo = function() end
+  run(...)
+  map.echo = echo
+end
+
+local function adapt()
+  -- Without a prompt pattern that script prints its setup guide when the map opens; here there is nothing to set up.
+  local patterns, who = map.save.prompt_pattern, map.character or ""
+  patterns[who] = patterns[who] or "^no prompt needed$"
+  -- It also comments on typed commands ("Adding closed door...") and takes any "enter" for a portal.
+  if map.eventHandler == tymeMap.adapted then return end
+  local original = map.eventHandler
+  tymeMap.original = original
+  tymeMap.adapted = function(event, command, ...)
+    if event ~= "sysDataSendRequest" then return original(event, command, ...) end
+    if not command:lower():find("enter ", 1, true) then quietly(original, event, command, ...) end
+  end
+  map.eventHandler = tymeMap.adapted
+end
+
+-- Everything is one map.
+local mapName = "A Moment in Tyme"
+
+-- Version 2 made a map for each zone; those rooms are dropped and drawn again as you walk.
+local function dropZoneMaps()
+  for name, area in pairs(getAreaTable()) do
+    local dropped = false
+    for _, id in pairs(name ~= mapName and getAreaRooms(area) or {}) do
+      if getRoomHashByID(id) then dropped = deleteRoom(id) end
+    end
+    if dropped and not next(getAreaRooms(area) or {}) then deleteArea(area) end
+  end
+end
+
+-- The rooms new players start in and the main streets of Caemlyn are drawn from the start. Their IDs are the same for
+-- everyone; until version 4 they were not, so those drawn by an older version are dropped here by name.
+local function drawStarterMap(area)
+  if getAreaUserData(area, "tyme starter map") == "1" then return end
+  if not tymeStarterMap then dofile(getMudletHomeDir() .. "/tyme-notify/starter_map.lua") end
+  local names, x = {}, 0
+  for _, room in ipairs(tymeStarterMap) do names[room[2]] = true end
+  for _, id in pairs(getAreaRooms(area) or {}) do
+    if getRoomHashByID(id) and names[getRoomName(id)] then deleteRoom(id) end
+  end
+  local left = 0
+  for _, room in ipairs(tymeStarterMap) do left = math.min(left, room[3]) end
+  for _, id in pairs(getAreaRooms(area) or {}) do x = math.max(x, getRoomCoordinates(id) + 10 - left) end
+  local ids = {}
+  for i, room in ipairs(tymeStarterMap) do
+    ids[i] = createRoomID()
+    addRoom(ids[i])
+    setRoomArea(ids[i], area)
+    setRoomName(ids[i], room[2])
+    setRoomCoordinates(ids[i], x + room[3], room[4], room[5])
+    setRoomIDbyHash(ids[i], room[1])
+  end
+  for i, room in ipairs(tymeStarterMap) do
+    for exit, to in pairs(room[6]) do
+      if to &gt; 0 then setExit(ids[i], ids[to], exit) else setExitStub(ids[i], exit, true) end
+    end
+  end
+  setAreaUserData(area, "tyme starter map", "1")
+end
+
+-- A room with no known way in (the first one, or after a teleport) starts clear of what is already drawn.
+local function placeApart(room, area)
+  local x = 0
+  for _, other in pairs(getAreaRooms(area) or {}) do x = math.max(x, getRoomCoordinates(other) + 10) end
+  local id = createRoomID()
+  addRoom(id)
+  setRoomArea(id, area)
+  setRoomName(id, room.name)
+  setRoomCoordinates(id, x, 0, 0)
+  setRoomIDbyHash(id, room.id)
+  for _, exit in ipairs(room.exits) do setExitStub(id, exit, true) end
+end
+
+local steps = {n = {0, 1, 0}, e = {1, 0, 0}, s = {0, -1, 0}, w = {-1, 0, 0}, u = {0, 0, 1}, d = {0, 0, -1},
+  ne = {1, 1, 0}, nw = {-1, 1, 0}, se = {1, -1, 0}, sw = {-1, -1, 0}}
+
+-- Walking between two pieces that were drawn apart: slide the smaller one into place, if it fits.
+local function joinPieces(from, to, dir)
+  local step, area = steps[dir], getRoomArea(from)
+  if not step or area ~= getRoomArea(to) then return end
+  for _, id in pairs(getRoomExits(from)) do if id == to then return end end
+  local near, count = {}, 0
+  for _, id in pairs(getAreaRooms(area)) do
+    count = count + 1
+    near[id] = near[id] or {}
+    for _, other in pairs(getRoomExits(id)) do
+      near[other] = near[other] or {}
+      table.insert(near[id], other)
+      table.insert(near[other], id)
+    end
+  end
+  local piece, list = {[to] = true}, {to}
+  for _, id in ipairs(list) do -- the list grows as it is read
+    for _, other in ipairs(near[id]) do
+      if not piece[other] and getRoomArea(other) == area then piece[other] = true; table.insert(list, other) end
+    end
+  end
+  if piece[from] then return end
+  local x, y, z = getRoomCoordinates(from)
+  local tx, ty, tz = getRoomCoordinates(to)
+  local dx, dy, dz = x + step[1] - tx, y + step[2] - ty, z + step[3] - tz
+  local moves = true
+  if #list * 2 &gt; count then moves, dx, dy, dz = nil, -dx, -dy, -dz end -- move everything else instead
+  local taken, moved = {}, {}
+  for id in pairs(near) do
+    if getRoomArea(id) == area then
+      local rx, ry, rz = getRoomCoordinates(id)
+      if piece[id] == moves then moved[id] = {rx + dx, ry + dy, rz + dz} else taken[rx .. "," .. ry .. "," .. rz] = true end
+    end
+  end
+  for _, at in pairs(moved) do if taken[table.concat(at, ",")] then return end end
+  for id, at in pairs(moved) do setRoomCoordinates(id, unpack(at)) end
+end
+
+local function arrive()
+  local room = gmcp.Room and gmcp.Room.Info
+  if type(room) ~= "table" or not room.id or not (map and map.set and map.prompt) then return end
+  for _, name in ipairs(screenTriggers) do disableTrigger(name) end
+  adapt()
+  if not tymeMap.started then
+    tymeMap.started = true
+    dropZoneMaps()
+    drawStarterMap(getAreaTable()[mapName] or addAreaName(mapName))
+    map.set("mapping", true)
+  end
+  local linked = room.dir and tymeMap.last and map.currentRoom and getRoomHashByID(map.currentRoom) == tymeMap.last
+  tymeMap.last = room.id
+  if map.mapping and getRoomIDbyHash(room.id) &lt; 1 then
+    local area = getAreaTable()[mapName] or addAreaName(mapName)
+    if linked then map.set("currentArea", area) else placeApart(room, area) end
+  end
+  local known = getRoomIDbyHash(room.id)
+  if linked and map.mapping and known &gt;= 1 then joinPieces(map.currentRoom, known, room.dir) end
+  -- Typed directions may have failed or be waiting, so the game's own direction replaces them.
+  raiseEvent("onRandomMove")
+  if linked then raiseEvent("onForcedMove", room.dir, "true") end
+  map.prompt.hash, map.prompt.room, map.prompt.exits = room.id, room.name, table.concat(room.exits, " ")
+  quietly(raiseEvent, "onNewRoom") -- no "New Room" line for every step
+end
+
+if tymeMap.handler then killAnonymousEventHandler(tymeMap.handler) end
+if tymeMap.loaded then killAnonymousEventHandler(tymeMap.loaded) end
+if tymeMap.opened then killAnonymousEventHandler(tymeMap.opened) end
+if tymeMap.uninstall then killAnonymousEventHandler(tymeMap.uninstall) end
+tymeMap.handler = registerAnonymousEventHandler("gmcp.Room.Info", arrive)
+tymeMap.loaded = registerAnonymousEventHandler("mapperScriptLoaded", adapt)
+-- While the map window is closed Mudlet does not follow the player, so catch up when it opens.
+tymeMap.opened = registerAnonymousEventHandler("mapOpenEvent", function()
+  if map and map.currentRoom and getRoomHashByID(map.currentRoom) == tymeMap.last then centerview(map.currentRoom) end
+end)
+tymeMap.uninstall = registerAnonymousEventHandler("sysUninstallPackage", function(_, name)
+  if name ~= "tyme-notify" then return end
+  killAnonymousEventHandler(tymeMap.handler)
+  killAnonymousEventHandler(tymeMap.loaded)
+  killAnonymousEventHandler(tymeMap.opened)
+  killAnonymousEventHandler(tymeMap.uninstall)
+  for _, trigger in ipairs(screenTriggers) do enableTrigger(trigger) end
+  if map and tymeMap.adapted and map.eventHandler == tymeMap.adapted then map.eventHandler = tymeMap.original end
+  if map and map.prompt then map.prompt.hash = nil end -- or it would keep finding the last room by ID
+  tymeMap = nil
+end)
+-- The game may have sent the first room while this package was still downloading.
+if gmcp then arrive() end</script>
+      <eventHandlerList />
+    </Script>
+    <Script isActive="yes" isFolder="no">
+      <name>Tyme display</name>
+      <packageName>tyme-notify</packageName>
+      <script>-- The display: chat and map on the right, health, moves and experience along the bottom. "gui off" hides it, "gui on" brings it back.
+-- The game sends gmcp.Char.Vitals {hp, maxhp, mv, maxmv, tnl, xp, maxxp} and gmcp.Comm.Channel.Text {channel, talker, text}.
+tymeGui = tymeGui or {}
+if tymeGui.close then tymeGui.close() end
+local gui = {handlers = {}, tabs = {}, order = {}, shown = false}
+tymeGui = gui
+
+local BAR, GRIP = 30, 6 -- height of the bars; thickness of the dividers the player can drag
+local colors = {tell = {215, 125, 215}, newbie = {90, 200, 90}, guild = {200, 170, 80}, ooc = {110, 170, 230}}
+local settings = getMudletHomeDir() .. "/tyme-gui.txt"
+
+local system = {getOS()}
+local web = tostring(system[#system]):find("wasm", 1, true) ~= nil
+
+-- "on" or "off", the desktop wrap to go back to while the display is showing, "side=" the panels' width and "chat=" the chat's share of their height.
+local function readSettings()
+  local file = io.open(settings, "r")
+  local text = file and file:read("*a") or ""
+  if file then file:close() end
+  gui.off = text:find("^off") ~= nil
+  gui.oldWrap = tonumber(text:match("^%a+ (%d+)"))
+  gui.width = tonumber(text:match("side=(%d+)")) or 280 -- a little wider than the map of Caemlyn
+  gui.split = tonumber(text:match("chat=([%d.]+)")) or 0.6
+  -- Version 4 wrote no space, and could leave the wrap below Mudlet's own 100.
+  if not web and not text:find(" ", 1, true) and getWindowWrap("main") &lt; 100 then gui.oldWrap = 100 end
+end
+
+local function writeSettings()
+  local file = io.open(settings, "w")
+  if file then
+    file:write((gui.off and "off " or "on ") .. (gui.oldWrap or "") .. " side=" .. gui.width .. string.format(" chat=%.3f", gui.split))
+    file:close()
+  end
+end
+
+-- In the web client, phones and very small windows keep the whole screen for the game.
+local function fits()
+  if not web then return true end
+  local width, height = getMainWindowSize()
+  return width &gt;= 900 and height &gt;= 450
+end
+
+-- Width of the panels: narrow enough to leave room to read, wide enough for the tabs.
+local function sideWidth()
+  return math.max(200, math.min(gui.width, math.floor(getMainWindowSize() * 0.6)))
+end
+
+-- Height of the chat: room for a few lines there, and for the map and its buttons below.
+local function chatHeight()
+  local _, window = getMainWindowSize()
+  return math.floor(math.max(90, math.min(window * gui.split, window - 130)))
+end
+
+local layOut
+
+-- A line the player can drag; follow() takes the new position from the mouse.
+local function divider(name, cursor, parent, follow)
+  local grip = Geyser.Label:new({name = name, x = 0, y = 0, width = GRIP, height = GRIP}, parent)
+  local dragging = false
+  grip:setStyleSheet("QLabel{background-color: #2a3d4d;} QLabel::hover{background-color: #5a86a5;}")
+  grip:setCursor(cursor)
+  grip:setClickCallback(function() dragging = true end)
+  grip:setMoveCallback(function()
+    if not (dragging and gui.shown) then return end
+    follow(getMousePosition())
+    layOut()
+  end)
+  grip:setReleaseCallback(function()
+    if not dragging then return end
+    dragging = false
+    writeSettings()
+  end)
+  return grip
+end
+
+local function showTab(key)
+  gui.current = key
+  for _, other in ipairs(gui.order) do
+    local tab = gui.tabs[other]
+    if other == key then tab.console:show() else tab.console:hide() end
+    tab.label:setStyleSheet(other == key and "background-color: #2a3d4d; color: white;"
+      or "background-color: #16202a; color: #99aabb;")
+  end
+end
+
+local function addTab(key, title)
+  local label = Geyser.Label:new({name = "tymeTab_" .. key, x = 0, y = 0, width = 60, height = 26}, gui.chat)
+  label:echo("&lt;center&gt;" .. title .. "&lt;/center&gt;")
+  label:setClickCallback(function() showTab(key) end)
+  local console = Geyser.MiniConsole:new({name = "tymeChat_" .. key, x = 0, y = 26, width = "100%", height = "100%-26px",
+    autoWrap = true, scrollBar = true, fontSize = 10, color = "#0b0f14"}, gui.chat)
+  gui.tabs[key] = {label = label, console = console}
+  table.insert(gui.order, key)
+  local width = 100 / math.max(4, #gui.order)
+  for i, other in ipairs(gui.order) do
+    gui.tabs[other].label:move((i - 1) * width .. "%", 0)
+    gui.tabs[other].label:resize(width .. "%", 26)
+  end
+  showTab(gui.current or key)
+end
+
+local function build()
+  gui.side = Geyser.Container:new({name = "tymeSide", x = 0, y = 0, width = 220, height = "100%"}) -- layOut() places it
+  gui.chat = Geyser.Container:new({name = "tymeChat", x = 0, y = 0, width = "100%", height = 90}, gui.side)
+  gui.mapper = Geyser.Mapper:new({name = "tymeMapper", x = 0, y = 90, width = "100%", height = 130, embedded = true}, gui.side)
+  gui.grip = divider("tymeGrip", "ResizeHorizontal", nil, function(x)
+    gui.width = math.floor(getMainWindowSize() - x)
+    gui.width = sideWidth()
+  end)
+  gui.mapGrip = divider("tymeMapGrip", "ResizeVertical", gui.side, function(_, y)
+    local _, window = getMainWindowSize()
+    gui.split = y / window
+    gui.split = chatHeight() / window
+  end)
+  local area = getAreaTable()["A Moment in Tyme"]
+  if area and getAreaUserData(area, "tyme map zoom") ~= "1" and setMapZoom(12, area) then
+    setAreaUserData(area, "tyme map zoom", "1") -- only the first time: after that this is the player's choice
+  end
+  if web then -- it starts every visit with the long room details, tall enough here to cover the player's own room
+    disableMapInfo("Full")
+    enableMapInfo("Short")
+  end
+  gui.bars = Geyser.HBox:new({name = "tymeBars", x = 0, y = -BAR, width = 220, height = BAR})
+  for _, bar in ipairs({{"health", 156, 47, 47}, {"moves", 47, 122, 69}, {"level", 58, 95, 158}}) do
+    gui[bar[1]] = Geyser.Gauge:new({name = "tymeBar_" .. bar[1]}, gui.bars)
+    gui[bar[1]]:setColor(bar[2], bar[3], bar[4])
+  end
+  addTab("all", "All")
+  addTab("tell", "Tells")
+  cecho("\n&lt;cyan&gt;Double-click a room on the map to walk there.\nDrag the lines beside and below the chat to change its size.\nType gui off to hide the chat, map and bars.&lt;reset&gt;\n")
+end
+
+local function setBar(bar, now, max, text)
+  bar:setValue(math.min(math.max(now, 0), math.max(max, 1)), math.max(max, 1), "&lt;center&gt;" .. text .. "&lt;/center&gt;")
+end
+
+local function showVitals()
+  local v = gmcp and gmcp.Char and gmcp.Char.Vitals
+  if not (gui.shown and type(v) == "table" and v.hp) then return end
+  setBar(gui.health, v.hp, v.maxhp, "Health " .. v.hp .. " / " .. v.maxhp)
+  setBar(gui.moves, v.mv, v.maxmv, "Moves " .. v.mv .. " / " .. v.maxmv)
+  -- maxxp is 0 while staff play a creature, which has no levels to gain.
+  setBar(gui.level, v.xp, v.maxxp, v.maxxp &gt; 0 and "Next level: " .. v.tnl .. " xp to go" or "")
+end
+
+-- Mudlet saves its borders and wrap with the profile, so what is found at the next login may be the display's own.
+local function giveBackSpace()
+  setBorderRight(0)
+  setBorderBottom(0)
+  if gui.oldWrap then
+    setWindowWrap("main", gui.oldWrap)
+    gui.oldWrap = nil
+    writeSettings()
+  end
+end
+
+local function hide()
+  if not gui.shown then return end
+  gui.shown = false
+  gui.side:hide()
+  gui.grip:hide()
+  gui.bars:hide()
+  giveBackSpace()
+end
+
+function layOut()
+  local window, side = getMainWindowSize(), sideWidth()
+  gui.side:move(window - side + GRIP, 0)
+  gui.side:resize(side - GRIP, "100%")
+  gui.grip:move(window - side, 0)
+  gui.grip:resize(GRIP, "100%")
+  local _, height = getMainWindowSize()
+  local chat = chatHeight()
+  gui.chat:resize("100%", chat)
+  gui.mapGrip:move(0, chat)
+  gui.mapGrip:resize("100%", GRIP)
+  gui.mapper:move(0, chat + GRIP)
+  gui.mapper:resize("100%", height - chat - GRIP)
+  gui.bars:resize(window - side, BAR)
+  setBorderRight(side)
+  setBorderBottom(BAR)
+  -- Desktop Mudlet wraps at a fixed column, which could now be behind the chat.
+  if not web then
+    local columns = math.floor((window - side - 20) / calcFontSize("main")) -- 20: the scroll bar
+    setWindowWrap("main", math.min(gui.oldWrap, columns))
+  end
+end
+
+-- Shown once the character is playing, unless it was switched off or the window is too small.
+local function refresh()
+  if not (gmcp and gmcp.Char and gmcp.Char.Vitals) or gui.off or not fits() then return hide() end
+  if not gui.shown then
+    if not web then
+      gui.oldWrap = getWindowWrap("main")
+      writeSettings()
+    end
+    if gui.side then
+      gui.side:show()
+      gui.grip:show()
+      gui.bars:show()
+      showTab(gui.current)
+    else
+      build()
+    end
+    gui.shown = true
+  end
+  layOut()
+  showVitals()
+end
+
+local function write(key, message, color)
+  local console = "tymeChat_" .. key
+  setBgColor(console, 11, 15, 20)
+  setFgColor(console, 120, 130, 140)
+  echo(console, getTime(true, "hh:mm "))
+  setFgColor(console, unpack(color))
+  echo(console, message .. "\n") -- plain echo: what players type is never read as colour codes
+end
+
+local function chat()
+  local line = gmcp.Comm and gmcp.Comm.Channel and gmcp.Comm.Channel.Text
+  if type(line) ~= "table" or not line.text then return end
+  if not gui.side then return end
+  local key = tostring(line.channel):lower():gsub("%W", "")
+  if not gui.tabs[key] then
+    addTab(key, #key &lt; 4 and line.channel:upper() or line.channel:sub(1, 1):upper() .. line.channel:sub(2))
+    if not gui.shown then gui.side:hide() end
+  end
+  local color = colors[key] or {200, 200, 200}
+  write("all", line.text, color)
+  write(key, line.text, color)
+end
+
+local function switch(off)
+  gui.off = off
+  writeSettings()
+  refresh()
+  if off then
+    cecho("\n&lt;cyan&gt;Display hidden. Type gui on to bring it back.&lt;reset&gt;\n")
+  elseif fits() then
+    cecho("\n&lt;cyan&gt;Display on. Type gui off to hide it.&lt;reset&gt;\n")
+  else
+    cecho("\n&lt;cyan&gt;Display on, but this window is too small for it.&lt;reset&gt;\n")
+  end
+end
+
+local function listen(event, handler) table.insert(gui.handlers, registerAnonymousEventHandler(event, handler)) end
+
+function gui.close()
+  -- Before hiding: giving the space back raises sysWindowResizeEvent, which would show it all again.
+  for _, id in ipairs(gui.handlers) do killAnonymousEventHandler(id) end
+  if gui.alias then killAlias(gui.alias) end
+  gui.handlers, gui.alias = {}, nil
+  hide()
+end
+
+readSettings()
+giveBackSpace()
+gui.alias = tempAlias([[^gui(?: (on|off))?$]], function()
+  if matches[2] == "on" or matches[2] == "off" then switch(matches[2] == "off") else cecho("\n&lt;cyan&gt;Type gui on or gui off.&lt;reset&gt;\n") end
+end)
+listen("gmcp.Char.Vitals", refresh)
+listen("gmcp.Comm.Channel.Text", chat)
+listen("sysWindowResizeEvent", refresh)
+listen("sysUninstallPackage", function(_, name)
+  if name ~= "tyme-notify" then return end
+  gui.close()
+  tymeGui = nil
+end)
+refresh()</script>
+      <eventHandlerList />
+    </Script>
+  </ScriptPackage>
+</MudletPackage>
