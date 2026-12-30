@@ -60,17 +60,6 @@ end
 -- Everything is one map.
 local mapName = "A Moment in Tyme"
 
--- Version 2 made a map for each zone; those rooms are dropped and drawn again as you walk.
-local function dropZoneMaps()
-  for name, area in pairs(getAreaTable()) do
-    local dropped = false
-    for _, id in pairs(name ~= mapName and getAreaRooms(area) or {}) do
-      if getRoomHashByID(id) then dropped = deleteRoom(id) end
-    end
-    if dropped and not next(getAreaRooms(area) or {}) then deleteArea(area) end
-  end
-end
-
 -- The rooms new players start in and the main streets of Caemlyn are drawn from the start. Their IDs are the same for
 -- everyone; until version 4 they were not, so those drawn by an older version are dropped here by name.
 local function drawStarterMap(area)
@@ -162,7 +151,6 @@ local function arrive()
   adapt()
   if not tymeMap.started then
     tymeMap.started = true
-    dropZoneMaps()
     drawStarterMap(getAreaTable()[mapName] or addAreaName(mapName))
     map.set("mapping", true)
   end
@@ -244,10 +232,10 @@ local function writeSettings()
   end
 end
 
--- In the web client, phones and very small windows keep the whole screen for the game.
+-- Phones and very small windows keep the whole screen for the game. On a computer only a sliver of a window is too small.
 local function fits()
-  if not web then return true end
   local width, height = getMainWindowSize()
+  if not web then return width &gt;= 400 end
   return width &gt;= 900 and height &gt;= 450
 end
 

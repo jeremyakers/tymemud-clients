@@ -41,6 +41,7 @@ function show(line) {
 }
 
 function chat({ channel, text }) {
+    if (typeof channel !== 'string' || typeof text !== 'string') return; // saved below, it would stop every reload
     const line = { channel, text, at: new Date().toTimeString().slice(0, 5) };
     const box = $('lines');
     const following = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
