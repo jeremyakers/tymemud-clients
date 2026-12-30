@@ -1,0 +1,328 @@
+<?xml version="1.0" encoding="iso-8859-1"?>
+<!DOCTYPE muclient>
+
+<muclient>
+<plugin
+   name="Tyme"
+   author="A Moment in Tyme"
+   id="6c1f0b7de2a94358b1d07a3e"
+   language="Lua"
+   purpose="Chat, health, moves and experience beside the game"
+   save_state="y"
+   date_written="2026-12-30 10:00:00"
+   requires="4.90"
+   version="1.2"
+   >
+<description trim="y">
+<![CDATA[
+Shows your tells and channels, health, moves and experience beside the game in
+A Moment in Tyme (tymemud.com, port 6969).
+
+Click a tab to see one kind of chat, and use the mouse wheel to read older lines.
+Drag the left edge to change the width.
+Type "gui off" to hide the panel and "gui on" to bring it back.
+]]>
+</description>
+</plugin>
+
+<aliases>
+  <alias match="^gui(?: (on|off))?$" regexp="y" enabled="y" ignore_case="y" sequence="100" script="gui_command" />
+</aliases>
+
+<script>
+<![CDATA[
+-- The game sends Char.Vitals and Comm.Channel.Text over GMCP: docs/gmcp-notify.md in the game's source.
+require "json"
+
+local GMCP = 201
+local IAC, SB, SE, DO = 255, 250, 240, 253
+local GRIP, TABS, BAR, PAD = 6, 24, 22, 5 -- widths and heights in pixels
+local KEEP = 500                          -- lines
+local win = GetPluginID ()
+local lines, tabs, current, back = {}, {"all", "tell"}, "all", 0 -- back: rows scrolled up
+local titles = {all = "All", tell = "Tells"}
+local vitals, shown, narrow, line_height, dragging -- narrow: put away until the window is wider
+local margin, laid = 0 -- the space taken from the text, and the window size it was worked out for
+
+local function rgb (r, g, b) return r + g * 256 + b * 65536 end
+local colours = {tell = rgb (215, 125, 215), newbie = rgb (90, 200, 90), guild = rgb (200, 170, 80), ooc = rgb (110, 170, 230)}
+local PANEL, TAB, PICKED, EDGE = rgb (11, 15, 20), rgb (22, 32, 42), rgb (42, 61, 77), rgb (42, 61, 77)
+local WHITE, GREY, PLAIN = rgb (255, 255, 255), rgb (120, 130, 140), rgb (200, 200, 200)
+
+local function width ()
+  local wanted = tonumber (GetVariable ("width")) or 280
+  return math.max (180, math.min (wanted, math.floor (GetInfo (281) * 0.6)))
+end
+
+-- One line of chat as rows no wider than the panel. The first starts with the time.
+local function wrap (line, room)
+  local rows, row = {}, line.at .. " "
+  for word in line.text:gmatch ("%S+") do
+    while WindowTextWidth (win, "text", word) > room do -- longer than a row by itself
+      local fits = #word
+      while fits > 1 and WindowTextWidth (win, "text", word:sub (1, fits)) > room do fits = fits - 1 end
+      table.insert (rows, row)
+      row, word = word:sub (1, fits), word:sub (fits + 1)
+    end
+    local longer = (row == "" or row:sub (-1) == " ") and row .. word or row .. " " .. word
+    if WindowTextWidth (win, "text", longer) > room then
+      table.insert (rows, row)
+      row = word
+    else
+      row = longer
+    end
+  end
+  table.insert (rows, row)
+  return rows
+end
+
+-- The rows of the current tab, oldest first, as {line, number of the row in it}. Wrapping is only redone for a new width.
+local function chat_rows (room)
+  local rows = {}
+  for _, line in ipairs (lines) do
+    if current == "all" or current == line.key then
+      if line.room ~= room then line.rows, line.room = wrap (line, room), room end
+      for n = 1, #line.rows do table.insert (rows, {line, n}) end
+    end
+  end
+  return rows
+end
+
+local function draw_chat (right, bottom)
+  local rows = chat_rows (right - GRIP - 2 * PAD)
+  local page = math.max (1, math.floor ((bottom - TABS - PAD) / line_height))
+  back = math.max (0, math.min (back, #rows - page))
+  WindowRectOp (win, 2, GRIP, TABS, right, bottom, PANEL)
+  for i = 0, math.min (page, #rows) - 1 do -- newest at the bottom
+    local line, n = unpack (rows [#rows - back - i])
+    local x, y, text = GRIP + PAD, bottom - PAD - (i + 1) * line_height, line.rows [n]
+    if n == 1 then
+      x = x + WindowText (win, "text", line.at .. " ", x, y, right - PAD, 0, GREY)
+      text = text:sub (#line.at + 2)
+    end
+    WindowText (win, "text", text, x, y, right - PAD, 0, colours [line.key] or PLAIN)
+  end
+end
+
+local function draw_bar (y, right, now, max, colour, text)
+  WindowRectOp (win, 2, GRIP, y, right, y + BAR - 1, rgb (26, 34, 43))
+  local part = math.min (1, math.max (0, now) / math.max (1, max))
+  if part > 0 then WindowRectOp (win, 2, GRIP, y, GRIP + math.floor ((right - GRIP) * part), y + BAR - 1, colour) end
+  local x = GRIP + math.max (PAD, (right - GRIP - WindowTextWidth (win, "tab", text)) / 2)
+  WindowText (win, "tab", text, x, y + 3, right, 0, WHITE)
+end
+
+local function draw ()
+  if not shown then return end
+  local right, height = WindowInfo (win, 3), WindowInfo (win, 4)
+  local bars = vitals and 3 * BAR or 0
+  draw_chat (right, height - bars)
+  if vitals then
+    local v, y = vitals, height - bars
+    draw_bar (y, right, v.hp, v.maxhp, rgb (156, 47, 47), "Health " .. v.hp .. " / " .. v.maxhp)
+    draw_bar (y + BAR, right, v.mv, v.maxmv, rgb (47, 122, 69), "Moves " .. v.mv .. " / " .. v.maxmv)
+    draw_bar (y + 2 * BAR, right, v.xp, v.maxxp, rgb (58, 95, 158),
+      v.maxxp > 0 and "Next level: " .. v.tnl .. " xp to go" or "") -- 0 while staff play a creature
+  end
+  Redraw ()
+end
+
+local function draw_tabs ()
+  local x, right = GRIP, WindowInfo (win, 3)
+  WindowRectOp (win, 2, GRIP, 0, right, TABS, TAB)
+  local widest = (right - GRIP) / #tabs
+  for _, key in ipairs (tabs) do
+    local size = math.min (widest, WindowTextWidth (win, "tab", titles [key]) + 20)
+    if key == current then WindowRectOp (win, 2, x, 0, x + size, TABS, PICKED) end
+    WindowText (win, "tab", titles [key], x + math.min (10, size / 6), 4, x + size, 0, key == current and WHITE or rgb (153, 170, 187))
+    if not dragging then WindowAddHotspot (win, "tab_" .. key, x, 0, x + size, TABS, "", "", "", "", "pick_tab", titles [key], 1, 0) end
+    x = x + size
+  end
+end
+
+-- MUSHclient wraps the game's text at a fixed column, which could now be behind the panel. Whatever is in use when the
+-- world file is saved comes back next time, so both columns are kept: "wrap" is the player's own, "fitted" is ours.
+local function own_wrap ()
+  local wrap, own = GetOption ("wrap_column"), tonumber (GetVariable ("wrap"))
+  return own and wrap == tonumber (GetVariable ("fitted")) and own or wrap
+end
+
+-- Changing the wrap or the text area makes MUSHclient report a new window size, which brings us back to layout: only
+-- change what is different, or the two never stop.
+local function set_wrap (wrap)
+  if GetOption ("wrap_column") ~= wrap then SetOption ("wrap_column", wrap) end
+end
+
+local function set_margin (side)
+  if margin == side then return end
+  margin = side
+  TextRectangle (0, 0, -side, 0, 0, 0, 0, 0, 0)
+end
+
+local function restore_text () set_wrap (own_wrap ()) end
+
+local function fit_text (side)
+  if GetOption ("auto_wrap_window_width") == 1 then return end -- it does this by itself
+  local own = own_wrap ()
+  local columns = math.floor ((GetInfo (281) - side - 2 * GetOption ("pixel_offset")) / GetInfo (213))
+  local fitted = math.max (20, math.min (own, columns))
+  SetVariable ("wrap", own)
+  SetVariable ("fitted", fitted)
+  set_wrap (fitted)
+end
+
+local function layout ()
+  if not shown then return end
+  local side, height = width (), GetInfo (280)
+  if height < 1 then return end -- the window is minimized
+  laid = GetInfo (281) .. "x" .. height
+  WindowCreate (win, GetInfo (281) - side, 0, side, height, 6, dragging and 2 + 16 or 2, PANEL) -- 16: keep hotspots
+  WindowFont (win, "text", "Consolas", 10)
+  WindowFont (win, "tab", "Segoe UI", 9)
+  line_height = WindowFontInfo (win, "text", 1)
+  WindowRectOp (win, 2, 0, 0, GRIP, height, EDGE)
+  if not dragging then -- a new hotspot under the mouse would end the drag
+    WindowAddHotspot (win, "chat", GRIP, TABS, side, height, "", "", "", "", "", "", 0, 0)
+    WindowScrollwheelHandler (win, "chat", "scroll_chat")
+    WindowAddHotspot (win, "edge", 0, 0, GRIP, height, "", "", "start_drag", "", "end_drag", "Drag to change the width", 8, 0)
+    WindowDragHandler (win, "edge", "drag_edge", "end_drag", 0)
+  end
+  set_margin (side)
+  fit_text (side)
+  draw_tabs ()
+  draw ()
+  WindowShow (win, true)
+end
+
+local function hide ()
+  if not shown then return end
+  shown = false
+  WindowShow (win, false)
+  set_margin (0)
+  restore_text ()
+end
+
+-- Once the character is playing, unless it was switched off or would leave too little room for the game.
+local function show ()
+  if shown or not vitals or GetVariable ("hidden") == "yes" then return end
+  narrow = GetInfo (281) < 400
+  if narrow then return end
+  shown = true
+  layout ()
+end
+
+function pick_tab (flags, id)
+  current, back = id:sub (5), 0
+  draw_tabs ()
+  draw ()
+end
+
+function scroll_chat (flags)
+  back = math.max (0, back + (bit.band (flags, 0x100) ~= 0 and -3 or 3)) -- draw_chat stops it at the oldest row
+  draw ()
+end
+
+function start_drag () dragging = true end
+
+function drag_edge ()
+  SetVariable ("width", math.max (180, GetInfo (281) - WindowInfo (win, 17)))
+  layout ()
+end
+
+function end_drag ()
+  if not dragging then return end -- the release arrives twice
+  dragging = false
+  SetVariable ("width", width ())
+  layout ()
+end
+
+function gui_command (name, line, wildcards)
+  local choice = wildcards [1]:lower ()
+  if choice == "off" then
+    SetVariable ("hidden", "yes")
+    hide ()
+    ColourNote ("cyan", "", "Display hidden. Type gui on to bring it back.")
+  elseif choice == "on" then
+    SetVariable ("hidden", "no")
+    show ()
+    ColourNote ("cyan", "", not vitals and "The display will open when you are playing."
+      or shown and "Display on. Type gui off to hide it." or "Display on, but this window is too small for it.")
+  else
+    ColourNote ("cyan", "", "Type gui on or gui off.")
+  end
+end
+
+-- A message without something we draw is skipped: kept, it would fail again at every redraw.
+local handlers = {
+  ["char.vitals"] = function (v)
+    for _, name in ipairs {"hp", "maxhp", "mv", "maxmv", "tnl", "xp", "maxxp"} do
+      if type (v [name]) ~= "number" then return end
+    end
+    vitals = v
+    show ()
+    draw ()
+  end,
+  ["comm.channel.text"] = function (message)
+    local channel = message.channel
+    if type (channel) ~= "string" or type (message.text) ~= "string" then return end
+    local key = channel:lower ():gsub ("%W", "")
+    if not titles [key] then
+      titles [key] = #channel < 4 and channel:upper () or channel:sub (1, 1):upper () .. channel:sub (2)
+      table.insert (tabs, key)
+      if shown then draw_tabs () end
+    end
+    local line = {key = key, text = message.text, at = os.date ("%H:%M")}
+    if back > 0 and (current == "all" or current == key) then -- stay on the rows being read
+      line.room = WindowInfo (win, 3) - GRIP - 2 * PAD
+      line.rows = wrap (line, line.room)
+      back = back + #line.rows
+    end
+    table.insert (lines, line)
+    if #lines > KEEP then table.remove (lines, 1) end
+    draw ()
+  end,
+}
+
+function OnPluginTelnetRequest (option, what)
+  return option == GMCP and (what == "WILL" or what == "SENT_DO")
+end
+
+function OnPluginTelnetSubnegotiation (option, data)
+  if option ~= GMCP then return end
+  local name, body = data:match ("^(%S+)%s+(.*)$")
+  local handle = name and handlers [name:lower ()]
+  if handle then handle (json.decode (body)) end
+end
+
+-- The game made its offer when the player connected. Added or switched on after that, we have to ask.
+local function ask_for_gmcp ()
+  if IsConnected () then SendPkt (string.char (IAC, DO, GMCP)) end
+end
+
+function OnPluginInstall ()
+  restore_text () -- the panel opens later, when the character is playing
+  ask_for_gmcp ()
+end
+
+function OnPluginWorldOutputResized ()
+  if GetInfo (280) < 1 then return end -- the window is minimized
+  if shown and GetInfo (281) < 400 then
+    narrow = true
+    hide ()
+  elseif narrow then
+    show ()
+  elseif laid ~= GetInfo (281) .. "x" .. GetInfo (280) then
+    layout ()
+  end
+end
+
+function OnPluginDisconnect () vitals = nil; draw () end
+OnPluginClose = hide
+OnPluginDisable = hide
+function OnPluginEnable ()
+  ask_for_gmcp ()
+  show ()
+end
+]]>
+</script>
+</muclient>

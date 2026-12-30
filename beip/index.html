@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>A Moment in Tyme</title>
+<style>
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: #0b0f14; color: #c8c8c8; font: 13px/1.35 Consolas, "DejaVu Sans Mono", monospace; }
+#tabs { display: flex; flex-wrap: wrap; background: #16202a; }
+#tabs button { flex: 0 1 auto; min-width: 56px; padding: 6px 12px; border: 0; background: none; color: #99aabb; font: 12px "Segoe UI", sans-serif; cursor: pointer; }
+#tabs button[aria-selected=true] { background: #2a3d4d; color: #fff; }
+#tabs button:focus-visible { outline: 2px solid #5a86a5; outline-offset: -2px; }
+#lines { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 6px; overflow-wrap: anywhere; white-space: pre-wrap; }
+#lines time { color: #78828c; }
+.tell { color: #d77dd7; } .newbie { color: #5ac85a; } .guild { color: #c8aa50; } .ooc { color: #6eaae6; }
+.bar { position: relative; height: 24px; border-top: 1px solid #000; background: #1a222b; font: 12px "Segoe UI", sans-serif; }
+.bar div { height: 100%; width: 0; }
+.bar span { position: absolute; inset: 0; color: #fff; line-height: 23px; text-align: center; white-space: nowrap; overflow: hidden; }
+#outside { padding: 16px; font: 15px/1.5 "Segoe UI", sans-serif; }
+</style>
+</head>
+<body>
+<div id="tabs" role="tablist" aria-label="Chat"></div>
+<div id="lines" role="log" tabindex="0"></div>
+<div id="bars" hidden>
+<div class="bar"><div id="health" style="background:#9c2f2f"></div><span id="healthText"></span></div>
+<div class="bar"><div id="moves" style="background:#2f7a45"></div><span id="movesText"></span></div>
+<div class="bar"><div id="level" style="background:#3a5f9e"></div><span id="levelText"></span></div>
+</div>
+<p id="outside" hidden>This is Tyme's chat and health panel for the BeipMU client. It opens by itself when you play in Beip. If it doesn't, type <b>gui on</b> in the game.</p>
+<script src="panel.js"></script>
+</body>
+</html>
