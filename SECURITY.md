@@ -2,8 +2,9 @@
 
 ## Reporting a problem
 
-Please don't describe a security problem in a public issue. On this repository's **Security** tab, choose
-**Report a vulnerability**. Say which client and version you used and how to repeat it.
+Please don't put the details of a security problem in a public issue. Open an
+[issue](https://github.com/jeremyakers/tymemud-clients/issues) that says only that you found one and in which
+client, and we'll arrange a private way for you to send the rest.
 
 Fixes go into the current version only. Players get them from tymemud.com.
 
