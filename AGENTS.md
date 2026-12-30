@@ -19,6 +19,7 @@ Report problems a player could really run into in Mudlet, Mudlet's web client, B
   color codes, commands or script.
 - Reinstalling, updating, reconnecting or removing a script must not leave duplicate handlers, aliases or windows.
 - Long messages, long sessions, narrow windows and resizing must not hide text, blank the panel or cover the game.
-- A missing or new field in a message, or a channel nobody has seen before, must not stop the script.
+- A new field in a message, or a channel nobody has seen before, must not stop the script. The game always sends
+  every field listed in the README, so don't report what happens when one is missing.
 - Players with the older copy must be able to install the new one over it and keep their saved width and map.
 - Don't report style preferences, missing translations, or clients the README doesn't list.
