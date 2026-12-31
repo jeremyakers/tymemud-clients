@@ -28,6 +28,8 @@ players get it.
   change anyway and we'll try it.
 
 `mudlet/src/starter_map.lua` is made from the game's own data, so changes to it would be overwritten.
+The letters on the map mark landmarks: `$` shop, `B` bank, `D` donations, `G` city gate, `I` inn, `M` market,
+`P` palace, `R` Recall Room, `S` stables, `T` tournament grounds, `W` Wisdom.
 
 ## What the game sends
 
