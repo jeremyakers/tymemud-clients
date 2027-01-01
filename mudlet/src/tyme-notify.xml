@@ -57,6 +57,12 @@ local function adapt()
   map.eventHandler = tymeMap.adapted
 end
 
+tymeStarterMap = nil -- not the list an older version of this package left behind
+local function starterMap()
+  if not tymeStarterMap then dofile(getMudletHomeDir() .. "/tyme-notify/starter_map.lua") end
+  return tymeStarterMap
+end
+
 -- Everything is one map.
 local mapName = "A Moment in Tyme"
 
@@ -64,9 +70,8 @@ local mapName = "A Moment in Tyme"
 -- everyone; until version 4 they were not, so those drawn by an older version are dropped here by name.
 local function drawStarterMap(area)
   if getAreaUserData(area, "tyme starter map") == "1" then return end
-  if not tymeStarterMap then dofile(getMudletHomeDir() .. "/tyme-notify/starter_map.lua") end
   local names, x = {}, 0
-  for _, room in ipairs(tymeStarterMap) do names[room[2]] = true end
+  for _, room in ipairs(starterMap()) do names[room[2]] = true end
   for _, id in pairs(getAreaRooms(area) or {}) do
     if getRoomHashByID(id) and names[getRoomName(id)] then deleteRoom(id) end
   end
@@ -88,6 +93,16 @@ local function drawStarterMap(area)
     end
   end
   setAreaUserData(area, "tyme starter map", "1")
+end
+
+-- Done once, also on maps drawn before there were landmarks. A symbol the player chose stays, and one they clear stays cleared.
+local function markLandmarks(area)
+  if getAreaUserData(area, "tyme landmarks") == "1" then return end
+  for _, room in ipairs(starterMap()) do
+    local id = room[7] and getRoomIDbyHash(room[1]) or -1
+    if id &gt;= 1 and (getRoomChar(id) or "") == "" then setRoomChar(id, room[7]) end
+  end
+  setAreaUserData(area, "tyme landmarks", "1")
 end
 
 -- A room with no known way in (the first one, or after a teleport) starts clear of what is already drawn.
@@ -151,7 +166,9 @@ local function arrive()
   adapt()
   if not tymeMap.started then
     tymeMap.started = true
-    drawStarterMap(getAreaTable()[mapName] or addAreaName(mapName))
+    local area = getAreaTable()[mapName] or addAreaName(mapName)
+    drawStarterMap(area)
+    markLandmarks(area)
     map.set("mapping", true)
   end
   local linked = room.dir and tymeMap.last and map.currentRoom and getRoomHashByID(map.currentRoom) == tymeMap.last
